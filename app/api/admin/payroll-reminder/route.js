@@ -13,6 +13,7 @@ import {
 } from '../../../../lib/payroll';
 import { sendIncidentReminders } from '../../../../lib/incidentRemindersServer';
 import { sendHoursCheckReminders } from '../../../../lib/hoursCheckRemindersServer';
+import { sendClockinScores } from '../../../../lib/clockinScoreServer';
 
 export const runtime = 'nodejs';
 
@@ -126,6 +127,7 @@ async function withIncidentReminders(request) {
   if (response.status !== 401) {
     try { await sendIncidentReminders(); } catch { /* reported by its own route */ }
     try { await sendHoursCheckReminders(); } catch { /* best effort; the next morning tries again */ }
+    try { await sendClockinScores(); } catch { /* Mondays only; a later run the same day retries */ }
   }
   return response;
 }
