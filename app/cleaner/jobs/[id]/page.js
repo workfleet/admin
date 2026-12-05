@@ -30,6 +30,7 @@ import {
 import { tooEarlyMessage, tooEarlyToCheckIn } from '../../../../lib/clockIn';
 import { shiftShortfall } from '../../../../lib/shortShift';
 import { shareMinutes } from '../../../../lib/rotaGrid';
+import { isHeldForHoursCheck } from '../../../../lib/homeSummary';
 import { enqueue, isCheckinPending, isTransientError, makeId, pendingCheckinFor, readQueue } from '../../../../lib/clockQueue';
 import {
   PHOTO_QUEUED_EVENT, PHOTOS_SENT_EVENT, announce, makePhotoPath, pendingPhotos, queuePhoto, withTimeout,
@@ -306,7 +307,7 @@ export default function JobDetailPage() {
     // rather than failing, and a hang never reaches the saved copy below.
     const { data: jobData, error: jobError } = await withTimeout(supabase
       .from('jobs')
-      .select(`id, scheduled_at, status, duration_minutes, start_window_minutes, notes, room_refreshes, property_id, ${TRAINING_JOB_COLUMNS}, properties(address, notes, access_details, client_access_notes, lat, lng, geofence_radius_m, clients(name)), job_assignments(cleaner_id, paid_minutes)`)
+      .select(`id, scheduled_at, status, hours_review_needed, duration_minutes, start_window_minutes, notes, room_refreshes, property_id, ${TRAINING_JOB_COLUMNS}, properties(address, notes, access_details, client_access_notes, lat, lng, geofence_radius_m, clients(name)), job_assignments(cleaner_id, paid_minutes)`)
       .eq('id', id)
       .maybeSingle(), 15 * 1000);
 
@@ -608,8 +609,8 @@ export default function JobDetailPage() {
     }
 
     setCheckin(data);
-    const { data: jobRow } = await supabase.from('jobs').select('status').eq('id', id).single();
-    if (jobRow) setJob((j) => ({ ...j, status: jobRow.status }));
+    const { data: jobRow } = await supabase.from('jobs').select('status, hours_review_needed').eq('id', id).single();
+    if (jobRow) setJob((j) => ({ ...j, status: jobRow.status, hours_review_needed: jobRow.hours_review_needed }));
 
     // The client's arrival email (0090). Their bell entry and push come
     // from the database the moment the row above was written.
@@ -782,8 +783,8 @@ export default function JobDetailPage() {
       return;
     }
 
-    const { data: jobRow } = await supabase.from('jobs').select('status').eq('id', id).single();
-    if (jobRow) setJob((j) => ({ ...j, status: jobRow.status }));
+    const { data: jobRow } = await supabase.from('jobs').select('status, hours_review_needed').eq('id', id).single();
+    if (jobRow) setJob((j) => ({ ...j, status: jobRow.status, hours_review_needed: jobRow.hours_review_needed }));
     setCheckin((c) => ({ ...c, checked_out_at: at }));
 
     if (shortfall.isShort) {
@@ -916,8 +917,8 @@ export default function JobDetailPage() {
     if (!closed) return; // they beat us to it by hand, or it failed - leave their time alone
 
     setCheckin((c) => ({ ...c, checked_out_at: at, auto_checked_out: true, auto_checked_out_at: new Date().toISOString() }));
-    const { data: jobRow } = await supabase.from('jobs').select('status').eq('id', id).single();
-    if (jobRow) setJob((j) => ({ ...j, status: jobRow.status }));
+    const { data: jobRow } = await supabase.from('jobs').select('status, hours_review_needed').eq('id', id).single();
+    if (jobRow) setJob((j) => ({ ...j, status: jobRow.status, hours_review_needed: jobRow.hours_review_needed }));
 
     const time = new Date(at).toLocaleTimeString();
     toast.success(
@@ -1136,6 +1137,9 @@ export default function JobDetailPage() {
   // it's an affordance, not a security boundary (RLS is that).
   const resumable = withinAutoCheckoutGrace(checkin);
   const isHistory = (job.status === 'completed' || !!checkin?.checked_out_at) && !resumable;
+  // Checked out, but short of the booking, so the shift is held for the
+  // office (0079) rather than completed - and pays nothing until they act.
+  const heldForHours = isHistory && isHeldForHoursCheck(job);
   // The grace window renders as a variant of being on site rather than a
   // fourth state: the job is still workable, which is the entire point of
   // holding the lock off. Without the `resumable` limb here a cleaner in
@@ -1632,7 +1636,7 @@ export default function JobDetailPage() {
             <div className="visit-done-banner">
               <span className="visit-done-mark"><Check size={22} strokeWidth={3} /></span>
               <div>
-                <div className="visit-done-title">Job done</div>
+                <div className="visit-done-title">{heldForHours ? 'Checked out' : 'Job done'}</div>
                 <div className="visit-done-sub">
                   {checkin?.checked_in_at ? (
                     <>
@@ -1642,6 +1646,15 @@ export default function JobDetailPage() {
                     </>
                   ) : 'No check-in was recorded.'}
                 </div>
+                {/* Without this a held shift said "Job done" here while the
+                    hours page left it out and the home page still had them
+                    clocked in - three screens, three stories (Dec 2026). */}
+                {heldForHours && (
+                  <div className="visit-done-sub" style={{ marginTop: 6 }}>
+                    This was shorter than the time booked, so the office will check the hours
+                    before they’re added to your hours. You don’t need to do anything unless they ask.
+                  </div>
+                )}
               </div>
             </div>
 

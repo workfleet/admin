@@ -15,6 +15,7 @@ import {
   formatHours,
 } from '../../../lib/hoursWorked';
 import { unpaidMissedJobs } from '../../../lib/missedClockin';
+import { isHeldForHoursCheck } from '../../../lib/homeSummary';
 import { fetchEmploymentTypes, isSubcontractor } from '../../../lib/profilePrivate';
 import { periodLabel, monthLabelIfWhole, parseLocalDate } from '../../../lib/payroll';
 import BackButton from '../../components/BackButton';
@@ -114,6 +115,7 @@ export default function CleanerHours() {
   // someone opens to check a payslip, so it's the one place a shortfall has
   // to be visible rather than merely absent.
   const [missed, setMissed] = useState([]);
+  const [held, setHeld] = useState([]);
   const [payroll, setPayroll] = useState({ sent: [], pending: [] });
   // A subcontractor (0104) accrues no holiday, so the line that says these
   // hours build it up would be untrue for them.
@@ -129,7 +131,7 @@ export default function CleanerHours() {
 
     const { data: assignmentRows } = await supabase
       .from('job_assignments')
-      .select('paid_minutes, jobs(id, scheduled_at, status, duration_minutes, start_window_minutes, properties(address))')
+      .select('paid_minutes, jobs(id, scheduled_at, status, hours_review_needed, duration_minutes, start_window_minutes, properties(address))')
       .eq('cleaner_id', session.user.id);
 
     const jobs = (assignmentRows || []).map(assignedJob).filter(Boolean);
@@ -147,6 +149,7 @@ export default function CleanerHours() {
     const thisMonth = monthKey(new Date());
     const scheduledThisMonth = jobs
       .filter((j) => (j.status === 'scheduled' || j.status === 'in_progress')
+        && !isHeldForHoursCheck(j)
         && monthKey(new Date(j.scheduled_at)) === thisMonth)
       .reduce((sum, j) => sum + jobShareHours(j, assigneeCounts), 0);
 
@@ -180,6 +183,18 @@ export default function CleanerHours() {
       address: job.properties?.address || 'Job',
       hours: jobShareHours(job, assigneeCounts),
     })));
+
+    // Worked and checked out, but short of the booking, so held for the
+    // office to confirm (0079). Listed so it reads as waiting, not lost.
+    setHeld(jobs
+      .filter(isHeldForHoursCheck)
+      .sort((a, b) => new Date(b.scheduled_at) - new Date(a.scheduled_at))
+      .map((job) => ({
+        id: job.id,
+        date: new Date(job.scheduled_at),
+        address: job.properties?.address || 'Job',
+        hours: jobShareHours(job, assigneeCounts),
+      })));
 
     setMonths(grouped);
     setTotals({
@@ -351,6 +366,46 @@ export default function CleanerHours() {
           </p>
           <div style={{ marginTop: 10 }}>
             {missed.map((job) => (
+              <Link
+                key={job.id}
+                href={`/cleaner/jobs/${job.id}`}
+                className="task-row"
+                style={{ textDecoration: 'none', color: 'inherit', display: 'flex', justifyContent: 'space-between', gap: 8 }}
+              >
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: 'block', fontSize: 13, fontWeight: 600 }}>{job.address}</span>
+                  <span style={{ display: 'block', fontSize: 12.5, color: 'var(--muted)' }}>
+                    {job.date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}
+                  </span>
+                </span>
+                <span style={{ fontFamily: 'var(--wf-data)', fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' }}>
+                  {formatHours(job.hours)}
+                </span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Amber, not red: nothing is wrong yet, it is waiting on the office. */}
+      {held.length > 0 && (
+        <div
+          className="card"
+          style={{ background: '#FDF1DC', borderLeft: '3px solid #E0A23A' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+            <Clock size={16} />
+            <strong style={{ fontSize: 14 }}>
+              {held.length} shift{held.length === 1 ? '' : 's'} waiting for the office
+            </strong>
+          </div>
+          <p style={{ fontSize: 13, margin: 0 }}>
+            You checked out before the booked time was up, so the office checks the hours before{' '}
+            {held.length === 1 ? 'it goes' : 'they go'} on the total above. You don’t need to do
+            anything unless they ask.
+          </p>
+          <div style={{ marginTop: 10 }}>
+            {held.map((job) => (
               <Link
                 key={job.id}
                 href={`/cleaner/jobs/${job.id}`}

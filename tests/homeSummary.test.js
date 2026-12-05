@@ -11,6 +11,7 @@ import {
   unreadMessageCount,
   unreadSince,
   ratingSummary,
+  isHeldForHoursCheck,
 } from '../lib/homeSummary';
 
 // Wednesday 17 September 2026, 10:30 local.
@@ -69,9 +70,23 @@ describe('splitJobsForHome', () => {
 
   it('surfaces the job they are clocked in to', () => {
     const jobs = [job('on', at(17, 9), 'in_progress'), job('next', at(17, 14))];
-    const split = splitJobsForHome(jobs, NOW);
+    const split = splitJobsForHome(jobs, NOW, ['on']);
     expect(split.current.id).toBe('on');
     expect(split.upNext.id).toBe('next');
+  });
+
+  it('does not say they are clocked in once they have checked out', () => {
+    // Hannah, Dec 2026: checked out short, the job was held at in_progress
+    // for the office, and the home page kept saying "Clocked in" while the
+    // job page said she had finished. Or a teammate is still on site.
+    const jobs = [job('held', at(17, 8), 'in_progress'), job('next', at(17, 14))];
+    expect(splitJobsForHome(jobs, NOW, []).current).toBeNull();
+    expect(splitJobsForHome(jobs, NOW).current).toBeNull();
+  });
+
+  it('picks the job they are clocked in to, not an older one still in progress', () => {
+    const jobs = [job('stale', at(16, 9), 'in_progress'), job('on', at(17, 9), 'in_progress')];
+    expect(splitJobsForHome(jobs, NOW, ['on']).current.id).toBe('on');
   });
 
   it('copes with an empty rota', () => {
@@ -110,6 +125,20 @@ describe('hoursThisWeek / hoursLeftThisWeek', () => {
 
   it('adds up what is still booked this week', () => {
     expect(hoursLeftThisWeek(jobs, counts, NOW)).toBe(2.5);
+  });
+
+  it('does not count a shift held for an hours check as still to come', () => {
+    const held = { ...job('held', at(16, 9), 'in_progress', 180), hours_review_needed: true };
+    expect(hoursLeftThisWeek([...jobs, held], counts, NOW)).toBe(2.5);
+  });
+});
+
+describe('isHeldForHoursCheck', () => {
+  it('is an in-progress job flagged for review', () => {
+    expect(isHeldForHoursCheck({ status: 'in_progress', hours_review_needed: true })).toBe(true);
+    expect(isHeldForHoursCheck({ status: 'in_progress', hours_review_needed: false })).toBe(false);
+    expect(isHeldForHoursCheck({ status: 'completed', hours_review_needed: true })).toBe(false);
+    expect(isHeldForHoursCheck(null)).toBe(false);
   });
 });
 
@@ -152,7 +181,7 @@ describe('daySummary', () => {
   });
 
   it('leads with the job they are on', () => {
-    const split = splitJobsForHome([job('on', at(17, 9), 'in_progress', 120, '12 High St')], NOW);
+    const split = splitJobsForHome([job('on', at(17, 9), 'in_progress', 120, '12 High St')], NOW, ['on']);
     expect(daySummary(split, NOW)).toBe("You're clocked in at 12 High St");
   });
 });

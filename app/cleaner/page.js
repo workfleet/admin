@@ -22,9 +22,11 @@ import { HOLIDAY_ACCRUAL_RATE, assignedJob, fetchAssigneeCounts, hoursWorked, fo
 import { fetchEmploymentTypes, isSubcontractor } from '../../lib/profilePrivate';
 import { jobHeadline, TRAINING_JOB_COLUMNS } from '../../lib/training';
 import { warmPageWithAssets } from '../../lib/jobSnapshot';
+import { readQueue } from '../../lib/clockQueue';
 import {
   greetingFor, firstNameOf, splitJobsForHome, hoursThisWeek, hoursLeftThisWeek,
   jobsCompletedThisMonth, daySummary, unreadMessageCount, unreadSince, ratingSummary,
+  isHeldForHoursCheck,
 } from '../../lib/homeSummary';
 import { liveOffers, splitOffers } from '../../lib/shiftOffers';
 
@@ -65,6 +67,9 @@ const pillStyle = {
 export default function CleanerDashboard() {
   const router = useRouter();
   const [jobs, setJobs] = useState([]);
+  // Jobs this cleaner is clocked in to right now - by their own check-in,
+  // not the job's status. See splitJobsForHome.
+  const [openJobIds, setOpenJobIds] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [myRequests, setMyRequests] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -109,17 +114,32 @@ export default function CleanerDashboard() {
 
     // The same rows the rota and hours pages read, so the figures on the
     // tiles below agree with what those pages say.
-    const [{ data: assignmentRows }, { data: timeOffData }, { data: privateData }] = await Promise.all([
+    const [{ data: assignmentRows }, { data: timeOffData }, { data: privateData }, { data: openCheckins }] = await Promise.all([
       supabase
         .from('job_assignments')
-        .select(`paid_minutes, jobs(id, scheduled_at, status, duration_minutes, ${TRAINING_JOB_COLUMNS}, properties(address))`)
+        .select(`paid_minutes, jobs(id, scheduled_at, status, duration_minutes, hours_review_needed, ${TRAINING_JOB_COLUMNS}, properties(address))`)
         .eq('cleaner_id', session.user.id),
       supabase
         .from('time_off_requests')
         .select('type, hours, status')
         .eq('cleaner_id', session.user.id),
       supabase.from('profile_private').select('holiday_adjustment_hours').eq('profile_id', session.user.id).maybeSingle(),
+      supabase
+        .from('checkins')
+        .select('job_id')
+        .eq('cleaner_id', session.user.id)
+        .not('checked_in_at', 'is', null)
+        .is('checked_out_at', null),
     ]);
+
+    // A check-in taken with no signal is still on the phone, not the
+    // server - the job page counts it as clocked in, so this does too.
+    const queue = readQueue().filter((e) => !e.failedAt);
+    const queuedOpen = queue
+      .filter((e) => e.kind === 'check_in' && !e.checkedOutAt)
+      .filter((e) => !queue.some((o) => o.kind === 'check_out' && o.checkinId === e.id))
+      .map((e) => e.jobId);
+    setOpenJobIds([...(openCheckins || []).map((c) => c.job_id), ...queuedOpen]);
 
     const jobsData = (assignmentRows || [])
       .map(assignedJob)
@@ -277,7 +297,7 @@ export default function CleanerDashboard() {
   if (loading) return <PageSkeleton className="container" rows={3} />;
 
   const now = new Date();
-  const day = splitJobsForHome(jobs, now);
+  const day = splitJobsForHome(jobs, now, openJobIds);
   const isToday = (value) => new Date(value).toDateString() === now.toDateString();
   const weekHours = hoursThisWeek(jobs, assigneeCounts, now);
   const weekLeft = hoursLeftThisWeek(jobs, assigneeCounts, now);
@@ -417,7 +437,9 @@ export default function CleanerDashboard() {
               <span style={{ flex: 1, fontSize: 14, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {jobHeadline(j)}
               </span>
-              <span className={`badge ${j.status}`}>{statusWord(j.status)}</span>
+              {isHeldForHoursCheck(j)
+                ? <span className="badge queried" title="Finished short of the booked time - the office will confirm the hours">hours check</span>
+                : <span className={`badge ${j.status}`}>{statusWord(j.status)}</span>}
             </div>
           ))}
         </div>
