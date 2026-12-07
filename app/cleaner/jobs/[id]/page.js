@@ -495,6 +495,15 @@ export default function JobDetailPage() {
       return;
     }
 
+    // The time they tapped is the time they arrived, so it is taken here,
+    // before anything below waits on the network. It used to be read inside
+    // recordCheckIn, after the open-shift query and the location fix - on
+    // one bar of signal that query can hang, the phone gets pocketed and
+    // locked mid-wait, and the check-in was stamped whenever the screen next
+    // came on. John at the dentist, 7 Dec 2026: two hours cleaned, 1h 35m
+    // on the record.
+    const tappedAt = new Date().toISOString();
+
     setCheckingIn(true);
 
     // Still clocked into a shift that is not over yet. Ben's wrong tap was
@@ -502,12 +511,14 @@ export default function JobDetailPage() {
     // catches a wrong tap on the right day, which the day check cannot. A
     // shift whose time has already run out does not block - that is somebody who
     // forgot to clock out, and reconcile_job_statuses() closes it for them.
-    const { data: openShifts } = await supabase
+    // Limited so a hang cannot hold the check-in up: past the limit this is
+    // treated like no signal at all, which already skips the check.
+    const { data: openShifts } = await withTimeout(supabase
       .from('checkins')
       .select('job_id, checked_in_at, jobs(scheduled_at, duration_minutes, properties(address, clients(name)))')
       .eq('cleaner_id', userId)
       .neq('job_id', id)
-      .is('checked_out_at', null);
+      .is('checked_out_at', null), 8 * 1000);
     const current = (openShifts || []).find((c) => c.jobs && expectedShiftEnd(c.jobs, c, new Date()) > new Date());
     if (current) {
       const where = current.jobs.properties?.clients?.name || current.jobs.properties?.address || 'another shift';
@@ -538,7 +549,7 @@ export default function JobDetailPage() {
       }
     }
 
-    await recordCheckIn(fix, { outsideGeofence: false, distance });
+    await recordCheckIn(fix, { outsideGeofence: false, distance, at: tappedAt });
   };
 
   // "I'm at the property." The pin is wrong, not the cleaner - the address
@@ -554,15 +565,17 @@ export default function JobDetailPage() {
     setFarAway(null);
   };
 
-  const recordCheckIn = async ({ lat, lng, accuracy }, { outsideGeofence, distance }) => {
+  const recordCheckIn = async ({ lat, lng, accuracy }, { outsideGeofence, distance, at = new Date().toISOString() }) => {
     // The id is decided here rather than by the database, so that a check-in
     // taken with no signal still has something for a later check-out to point
     // at, and so replaying it can collide harmlessly instead of writing the
     // shift twice. See lib/clockQueue.js.
     const checkinId = makeId();
-    const at = new Date().toISOString();
 
-    const { data, error } = await supabase
+    // A write that hangs is kept on the phone like one that failed. If it
+    // lands after all, the queued replay collides on the id and is dropped
+    // (ClockQueueFlusher), so the shift is never written twice.
+    const { data, error } = await withTimeout(supabase
       .from('checkins')
       .insert({
         id: checkinId, job_id: id, cleaner_id: userId, checked_in_at: at, lat, lng,
@@ -570,7 +583,7 @@ export default function JobDetailPage() {
         distance_m: distance == null ? null : Math.round(distance),
       })
       .select()
-      .single();
+      .single(), 15 * 1000);
 
     setCheckingIn(false);
 
@@ -633,10 +646,14 @@ export default function JobDetailPage() {
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) return null;
+      // Limited: on one bar of signal this hangs rather than failing, and
+      // the check-out time is taken after it, so a hang both kept them
+      // waiting and moved their finishing time later.
       const res = await fetch('/api/jobs/photo-check', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
         body: JSON.stringify({ job_id: id }),
+        signal: AbortSignal.timeout ? AbortSignal.timeout(20 * 1000) : undefined,
       });
       if (!res.ok) return null;
       const data = await res.json();
