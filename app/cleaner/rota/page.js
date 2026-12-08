@@ -9,7 +9,7 @@ import Link from 'next/link';
 import { supabase } from '../../../lib/supabaseClient';
 import { getSessionWithRetry } from '../../../lib/authGate';
 import { notify } from '../../../lib/notify';
-import { HOLIDAY_ACCRUAL_RATE, assignedJob, bookedHoursBetween, fetchAssigneeCounts, hoursWorked } from '../../../lib/hoursWorked';
+import { HOLIDAY_ACCRUAL_RATE, assignedJob, bookedHoursBetween, fetchAssigneeCounts, fetchOwnAssignments, hoursWorked } from '../../../lib/hoursWorked';
 import { fetchEmploymentTypes, isSubcontractor } from '../../../lib/profilePrivate';
 import { isTraining, jobHeadline, jobSubtitle, TRAINING_JOB_COLUMNS } from '../../../lib/training';
 import BackButton from '../../components/BackButton';
@@ -37,9 +37,10 @@ function DayGroup({ date, jobs, router, dim, jobsMissingPhotos }) {
           onClick={() => router.push(`/cleaner/jobs/${job.id}`)}
           style={{ cursor: 'pointer', opacity: dim ? 0.7 : 1 }}
         >
-          <h2>{job.properties?.address}</h2>
+          <h2>{jobHeadline(job)}</h2>
           <p style={{ margin: '4px 0', fontSize: 14 }}>
             {new Date(job.scheduled_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+            {isTraining(job) && jobSubtitle(job) ? ` · ${jobSubtitle(job)}` : ''}
           </p>
           <span className={`badge ${job.status}`}>{job.status.replace('_', ' ')}</span>
           {jobsMissingPhotos?.has(job.id) && (
@@ -99,10 +100,7 @@ export default function CleanerRota() {
     if (!session) { router.push('/'); return; }
 
     const [{ data: assignmentRows }, { data: timeOffData }, { data: profileData }, employmentTypes] = await Promise.all([
-      supabase
-        .from('job_assignments')
-        .select(`paid_minutes, jobs(id, scheduled_at, status, duration_minutes, ${TRAINING_JOB_COLUMNS}, properties(address))`)
-        .eq('cleaner_id', session.user.id),
+      fetchOwnAssignments(session.user.id, `paid_minutes, jobs(id, scheduled_at, status, duration_minutes, ${TRAINING_JOB_COLUMNS}, properties(address))`),
       supabase
         .from('time_off_requests')
         .select('id, type, start_date, end_date, hours, reason, status, admin_note, created_at')

@@ -18,7 +18,7 @@ import BackButton from '../components/BackButton';
 import Logo from '../components/Logo';
 import { COMPANY, companyFromSettings } from '../../lib/companyBranding';
 import { KIT_PRODUCTS } from '../../lib/kitProducts';
-import { HOLIDAY_ACCRUAL_RATE, assignedJob, fetchAssigneeCounts, hoursWorked, formatHours, jobShareHours } from '../../lib/hoursWorked';
+import { HOLIDAY_ACCRUAL_RATE, assignedJob, fetchAssigneeCounts, fetchOwnAssignments, hoursWorked, formatHours, jobShareHours } from '../../lib/hoursWorked';
 import { fetchEmploymentTypes, isSubcontractor } from '../../lib/profilePrivate';
 import { jobHeadline, TRAINING_JOB_COLUMNS } from '../../lib/training';
 import { warmPageWithAssets } from '../../lib/jobSnapshot';
@@ -110,10 +110,7 @@ export default function CleanerDashboard() {
     // The same rows the rota and hours pages read, so the figures on the
     // tiles below agree with what those pages say.
     const [{ data: assignmentRows }, { data: timeOffData }, { data: privateData }] = await Promise.all([
-      supabase
-        .from('job_assignments')
-        .select(`paid_minutes, jobs(id, scheduled_at, status, duration_minutes, ${TRAINING_JOB_COLUMNS}, properties(address))`)
-        .eq('cleaner_id', session.user.id),
+      fetchOwnAssignments(session.user.id, `paid_minutes, jobs(id, scheduled_at, status, duration_minutes, ${TRAINING_JOB_COLUMNS}, properties(address))`),
       supabase
         .from('time_off_requests')
         .select('type, hours, status')

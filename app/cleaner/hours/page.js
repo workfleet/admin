@@ -11,6 +11,7 @@ import {
   HOLIDAY_ACCRUAL_RATE,
   assignedJob,
   fetchAssigneeCounts,
+  fetchOwnAssignments,
   jobShareHours,
   formatHours,
 } from '../../../lib/hoursWorked';
@@ -127,10 +128,7 @@ export default function CleanerHours() {
     const session = await getSessionWithRetry();
     if (!session) { router.push('/'); return; }
 
-    const { data: assignmentRows } = await supabase
-      .from('job_assignments')
-      .select('paid_minutes, jobs(id, scheduled_at, status, duration_minutes, start_window_minutes, properties(address))')
-      .eq('cleaner_id', session.user.id);
+    const { data: assignmentRows } = await fetchOwnAssignments(session.user.id, 'paid_minutes, jobs(id, scheduled_at, status, duration_minutes, start_window_minutes, properties(address))');
 
     const jobs = (assignmentRows || []).map(assignedJob).filter(Boolean);
     const [assigneeCounts, employmentTypes] = await Promise.all([
