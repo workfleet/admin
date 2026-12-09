@@ -7,7 +7,7 @@ import { getSessionWithRetry } from '../../lib/authGate';
 import { useToast } from './ToastProvider';
 import {
   PHOTO_QUEUED_EVENT, PHOTOS_SENT_EVENT, announce, isAlreadyUploaded, nextRetryDelay,
-  pendingPhotos, removePhoto, withTimeout,
+  markPhotoFailed, pendingPhotos, removePhoto, sendOrder, withTimeout,
 } from '../../lib/photoQueue';
 
 // Sends job photos taken while offline. See lib/photoQueue.js.
@@ -59,12 +59,13 @@ export default function PhotoQueueFlusher() {
     let sent = 0;
     let failedInARow = 0;
     try {
-      for (const photo of queue) {
-        const done = await flushPhoto(photo, session.user.id);
+      for (const photo of sendOrder(queue)) {
+        const done = await flushPhoto(photo, session.user.id).catch(() => false);
         if (!done) {
           // Two in a row is the connection, not the photo - keep the rest for
           // later. One on its own may be just that photo (a job taken off
           // them, say), and must not hold back the ones behind it.
+          await markPhotoFailed(photo.id);
           failedInARow += 1;
           if (failedInARow >= 2) break;
           continue;
