@@ -113,7 +113,7 @@ export default function CleanerDashboard() {
     const [{ data: assignmentRows }, { data: timeOffData }, { data: privateData }, { data: openCheckins }] = await Promise.all([
       supabase
         .from('job_assignments')
-        .select(`paid_minutes, jobs(id, scheduled_at, status, duration_minutes, ${TRAINING_JOB_COLUMNS}, properties(address))`)
+        .select(`paid_minutes, jobs(id, scheduled_at, status, hours_review_needed, duration_minutes, ${TRAINING_JOB_COLUMNS}, properties(address))`)
         .eq('cleaner_id', session.user.id),
       supabase
         .from('time_off_requests')

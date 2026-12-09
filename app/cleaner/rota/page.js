@@ -12,6 +12,7 @@ import { notify } from '../../../lib/notify';
 import { HOLIDAY_ACCRUAL_RATE, assignedJob, bookedHoursBetween, fetchAssigneeCounts, hoursWorked } from '../../../lib/hoursWorked';
 import { fetchEmploymentTypes, isSubcontractor } from '../../../lib/profilePrivate';
 import { isTraining, jobHeadline, jobSubtitle, TRAINING_JOB_COLUMNS } from '../../../lib/training';
+import { isHeldForHoursCheck, statusClass, statusLabel } from '../../../lib/homeSummary';
 import BackButton from '../../components/BackButton';
 
 function groupByDate(jobs) {
@@ -41,7 +42,7 @@ function DayGroup({ date, jobs, router, dim, jobsMissingPhotos }) {
           <p style={{ margin: '4px 0', fontSize: 14 }}>
             {new Date(job.scheduled_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
           </p>
-          <span className={`badge ${job.status}`}>{job.status.replace('_', ' ')}</span>
+          <span className={`badge ${statusClass(job)}`}>{statusLabel(job)}</span>
           {jobsMissingPhotos?.has(job.id) && (
             <span className="badge scheduled" style={{ marginLeft: 6 }}>📷 photos needed</span>
           )}
@@ -101,7 +102,7 @@ export default function CleanerRota() {
     const [{ data: assignmentRows }, { data: timeOffData }, { data: profileData }, employmentTypes] = await Promise.all([
       supabase
         .from('job_assignments')
-        .select(`paid_minutes, jobs(id, scheduled_at, status, duration_minutes, ${TRAINING_JOB_COLUMNS}, properties(address))`)
+        .select(`paid_minutes, jobs(id, scheduled_at, status, hours_review_needed, duration_minutes, ${TRAINING_JOB_COLUMNS}, properties(address))`)
         .eq('cleaner_id', session.user.id),
       supabase
         .from('time_off_requests')
@@ -118,7 +119,7 @@ export default function CleanerRota() {
 
     const counts = await fetchAssigneeCounts(jobsData.map((j) => j.id));
 
-    const inProgressIds = jobsData.filter((j) => j.status === 'in_progress').map((j) => j.id);
+    const inProgressIds = jobsData.filter((j) => j.status === 'in_progress' && !isHeldForHoursCheck(j)).map((j) => j.id);
     if (inProgressIds.length > 0) {
       const { data: photoRows } = await supabase.from('photos').select('job_id').in('job_id', inProgressIds);
       const hasPhotos = new Set((photoRows || []).map((p) => p.job_id));
@@ -202,7 +203,7 @@ export default function CleanerRota() {
 
   const emptyForm = () => ({ ...EMPTY_FORM, type: subcontractor ? 'unavailable' : 'holiday' });
 
-  const upcoming = jobs.filter((j) => j.status === 'scheduled' || j.status === 'in_progress');
+  const upcoming = jobs.filter((j) => j.status === 'scheduled' || (j.status === 'in_progress' && !isHeldForHoursCheck(j)));
   const missed = jobs.filter((j) => j.status === 'missed');
   const past = jobs.filter((j) => j.status === 'completed');
   const upcomingGroups = groupByDate(upcoming);

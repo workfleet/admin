@@ -786,7 +786,13 @@ export default function JobDetailPage() {
     if (jobRow) setJob((j) => ({ ...j, status: jobRow.status }));
     setCheckin((c) => ({ ...c, checked_out_at: at }));
 
-    if (shortfall.isShort) {
+    // A cleaner who works with a helper off the rota finishes early as a
+    // matter of course - the database doesn't hold their visit (0157), so
+    // don't alert the office about it either.
+    const { data: pairRow } = shortfall.isShort
+      ? await supabase.from('profile_private').select('works_in_pair').eq('profile_id', userId).maybeSingle()
+      : { data: null };
+    if (shortfall.isShort && !pairRow?.works_in_pair) {
       // The trigger in 0079 already puts this in the office's notification
       // feed. This is the push and the email on top: the feed only reaches
       // somebody who opens the app, and the useful moment for a question

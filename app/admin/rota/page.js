@@ -25,6 +25,7 @@ import { shortAddress, nameRepeatsStreet } from '../../../lib/shortAddress';
 import { certificationLine, isTraining, jobHeadline, jobSubtitle, trainerLine, trainingJobFields, TRAINING_JOB_COLUMNS } from '../../../lib/training';
 import { refreshesOf } from '../../../lib/invoiceBreakdown';
 import { roomMinutesFor } from '../../../lib/roomRefresh';
+import { isHeldForHoursCheck, statusClass, statusLabel } from '../../../lib/homeSummary';
 import CleanerWeekGrid from './CleanerWeekGrid';
 import SeriesEditor from './SeriesEditor';
 
@@ -93,7 +94,7 @@ function latestStartLabel(date, hour, minute, mins) {
   return new Date(d.getTime() + mins * 60000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 }
 
-const JOB_SELECT = `id, scheduled_at, status, duration_minutes, start_window_minutes, notes, room_refreshes, series_id, property_id, ${TRAINING_JOB_COLUMNS}, properties(address, lat, lng, client_id, rooms, clients(name, room_refresh_minutes)), job_assignments(cleaner_id, paid_minutes, profiles(full_name))`;
+const JOB_SELECT = `id, scheduled_at, status, hours_review_needed, duration_minutes, start_window_minutes, notes, room_refreshes, series_id, property_id, ${TRAINING_JOB_COLUMNS}, properties(address, lat, lng, client_id, rooms, clients(name, room_refresh_minutes)), job_assignments(cleaner_id, paid_minutes, profiles(full_name))`;
 
 function formatHour12(h) {
   const period = h < 12 ? 'AM' : 'PM';
@@ -2197,10 +2198,11 @@ export default function AdminRota() {
 
     // The two states an admin is scanning for get a word as well as a
     // colour; the rest are read off the fill.
-    const pill = training ? 'Training' : job.status === 'completed' ? 'Completed' : unassigned ? 'Unassigned' : null;
+    const held = isHeldForHoursCheck(job);
+    const pill = training ? 'Training' : held ? 'Hours to check' : job.status === 'completed' ? 'Completed' : unassigned ? 'Unassigned' : null;
     const staffLabel = unassigned
       ? 'Needs a cleaner'
-      : job.status === 'in_progress'
+      : job.status === 'in_progress' && !held
         ? `${names.join(', ')} · on site`
         : names.join(', ');
 
@@ -2209,7 +2211,7 @@ export default function AdminRota() {
         key={job.id}
         className={[
           'calendar-job',
-          job.status,
+          statusClass(job),
           selectedJob?.id === job.id ? 'selected' : '',
           isDraggable ? 'draggable' : '',
           dragging ? 'dragging' : '',
@@ -2660,7 +2662,7 @@ export default function AdminRota() {
         <div className="card job-modal" onClick={(e) => e.stopPropagation()}>
           <div className="job-modal-head">
             <div>
-              <span className={`badge ${selectedJob.status}`}>{selectedJob.status.replace('_', ' ')}</span>
+              <span className={`badge ${statusClass(selectedJob)}`}>{statusLabel(selectedJob)}</span>
               <h2>{jobHeadline(selectedJob)}</h2>
               <p className="job-modal-sub">
                 {isTraining(selectedJob)
