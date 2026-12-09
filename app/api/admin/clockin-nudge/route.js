@@ -147,7 +147,57 @@ async function runNudgeSweep(request) {
     nudged.push(job.id);
   }
 
-  return NextResponse.json({ ok: true, checked: (jobs || []).length, nudged, skipped });
+  const clockoutReminders = await sendClockoutReminders(now);
+
+  return NextResponse.json({ ok: true, checked: (jobs || []).length, nudged, skipped, clockoutReminders });
+}
+
+// Minutes after someone's own share of a shift should have ended before
+// they're asked whether they're still there. Long enough not to nag someone
+// finishing off, short enough that they're probably still nearby.
+const CLOCKOUT_REMINDER_AFTER_MINUTES = 10;
+
+// The other half: a clock-out nobody made. The web app can't follow a locked
+// phone, so this is the next best thing to clocking them out - asking, once,
+// shortly after their part of the shift should be done. Their part, not the
+// whole booking: on a 4-hour job shared by two, each is due off after 2.
+async function sendClockoutReminders(now) {
+  const { data: open, error } = await supabaseAdmin
+    .from('checkins')
+    .select('id, job_id, cleaner_id, checked_in_at, jobs(scheduled_at, duration_minutes, properties(address), job_assignments(cleaner_id, paid_minutes))')
+    .is('checked_out_at', null)
+    .is('clockout_reminder_sent_at', null)
+    .gt('checked_in_at', new Date(now.getTime() - 24 * 60 * 60000).toISOString());
+  // Column not there until 0158 is run - skip quietly rather than break the
+  // clock-in nudges this rides along with.
+  if (error) return { error: error.code || error.message };
+
+  const reminded = [];
+  for (const c of open || []) {
+    const job = c.jobs;
+    if (!job) continue;
+    const assignees = job.job_assignments || [];
+    const mine = assignees.find((a) => a.cleaner_id === c.cleaner_id);
+    const shareMinutes = mine?.paid_minutes ?? (job.duration_minutes || 0) / Math.max(1, assignees.length);
+    const from = Math.max(new Date(c.checked_in_at).getTime(), new Date(job.scheduled_at).getTime());
+    const dueAt = from + (shareMinutes + CLOCKOUT_REMINDER_AFTER_MINUTES) * 60000;
+    if (now.getTime() < dueAt) continue;
+
+    const address = job.properties?.address || 'your shift';
+    await pushToUserIds([c.cleaner_id], {
+      title: 'Still on site?',
+      body: `You're still clocked in at ${address}. Tap to clock out if you've finished.`,
+      tag: `clockout-reminder-${c.id}`,
+      url: `/cleaner/jobs/${c.job_id}`,
+    });
+    // Push only, no bell entry: nothing takes a bell entry down again when
+    // they clock out, and a leftover "you're still clocked in" reads as a
+    // fault - the same trap 0145 had to fix for the clock-in nudge.
+    // Stamped whatever happened to the push, so nobody is asked every 15 minutes.
+    await supabaseAdmin.from('checkins').update({ clockout_reminder_sent_at: now.toISOString() }).eq('id', c.id);
+    reminded.push(c.id);
+  }
+  return { reminded: reminded.length };
 }
 
 export async function GET(request) {
