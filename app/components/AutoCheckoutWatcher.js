@@ -8,6 +8,7 @@ import {
   MIN_ONSITE_MS,
   autoCheckoutTimestamp,
   classifyFix,
+  expectedShiftEnd,
   closeCheckin,
   markSeenInside,
 } from '../../lib/autoCheckout';
@@ -103,6 +104,11 @@ export default function AutoCheckoutWatcher() {
 
       // A wild first fix moments after arriving shouldn't undo a check-in.
       if (now - new Date(checkin.checked_in_at) < MIN_ONSITE_MS) continue;
+
+      // One reading on opening the app is no proof they've gone - they may
+      // be at the van or the shop mid-shift. Before their time is up, leave
+      // it to the job page's watch, which waits to see them stay away.
+      if (now < expectedShiftEnd(checkin.jobs, checkin, now)) continue;
 
       const at = autoCheckoutTimestamp({ observedDepartureAt: null, checkin, job: checkin.jobs, now });
       const { closed } = await closeCheckin(checkin.id, at);

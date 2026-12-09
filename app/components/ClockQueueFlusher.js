@@ -149,7 +149,20 @@ async function flushEntry(entry, userId) {
     // 23505 is a primary key collision, which here means the original insert
     // did reach the server and only its response was lost. The shift is
     // already recorded; replaying would double it. Treat as done.
-    if (!error || error.code === '23505') return 'done';
+    if (!error) return 'done';
+    if (error.code === '23505') {
+      // A check-out folded into this replay would be thrown away with it,
+      // leaving the shift open to be closed at the booked end. Send it on
+      // its own against the row that's already there.
+      if (!entry.checkedOutAt) return 'done';
+      const { error: outError } = await supabase
+        .from('checkins')
+        .update({ checked_out_at: entry.checkedOutAt })
+        .eq('id', entry.id)
+        .is('checked_out_at', null);
+      if (!outError) return 'done';
+      return isTransientError(outError) ? 'retry' : (outError.message || outError.code);
+    }
     return isTransientError(error) ? 'retry' : (error.message || error.code);
   }
 
