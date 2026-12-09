@@ -65,6 +65,7 @@ const pillStyle = {
 export default function CleanerDashboard() {
   const router = useRouter();
   const [jobs, setJobs] = useState([]);
+  const [openJobIds, setOpenJobIds] = useState(null);
   const [notifications, setNotifications] = useState([]);
   const [myRequests, setMyRequests] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -109,7 +110,7 @@ export default function CleanerDashboard() {
 
     // The same rows the rota and hours pages read, so the figures on the
     // tiles below agree with what those pages say.
-    const [{ data: assignmentRows }, { data: timeOffData }, { data: privateData }] = await Promise.all([
+    const [{ data: assignmentRows }, { data: timeOffData }, { data: privateData }, { data: openCheckins }] = await Promise.all([
       supabase
         .from('job_assignments')
         .select(`paid_minutes, jobs(id, scheduled_at, status, duration_minutes, ${TRAINING_JOB_COLUMNS}, properties(address))`)
@@ -119,7 +120,10 @@ export default function CleanerDashboard() {
         .select('type, hours, status')
         .eq('cleaner_id', session.user.id),
       supabase.from('profile_private').select('holiday_adjustment_hours').eq('profile_id', session.user.id).maybeSingle(),
+      // Their own open check-ins - what "You're clocked in" is based on.
+      supabase.from('checkins').select('job_id').eq('cleaner_id', session.user.id).is('checked_out_at', null),
     ]);
+    setOpenJobIds(new Set((openCheckins || []).map((c) => c.job_id)));
 
     const jobsData = (assignmentRows || [])
       .map(assignedJob)
@@ -277,7 +281,7 @@ export default function CleanerDashboard() {
   if (loading) return <PageSkeleton className="container" rows={3} />;
 
   const now = new Date();
-  const day = splitJobsForHome(jobs, now);
+  const day = splitJobsForHome(jobs, now, openJobIds);
   const isToday = (value) => new Date(value).toDateString() === now.toDateString();
   const weekHours = hoursThisWeek(jobs, assigneeCounts, now);
   const weekLeft = hoursLeftThisWeek(jobs, assigneeCounts, now);

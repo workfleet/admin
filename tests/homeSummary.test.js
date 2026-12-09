@@ -42,6 +42,11 @@ describe('firstNameOf', () => {
 });
 
 describe('splitJobsForHome', () => {
+  it("uses the cleaner's own check-in, not a shared job's status", () => {
+    const jobs = [job('shared', at(17, 6), 'in_progress'), job('mine', at(17, 9), 'in_progress')];
+    expect(splitJobsForHome(jobs, NOW, new Set(['mine'])).current.id).toBe('mine');
+    expect(splitJobsForHome(jobs, NOW, new Set()).current).toBeNull();
+  });
   it('finds the current job, the next one, and everything today', () => {
     const jobs = [
       job('a', at(17, 8), 'completed'),
