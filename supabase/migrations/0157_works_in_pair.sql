@@ -78,6 +78,7 @@ begin
 
   return new;
 end;
+$$ language plpgsql security definer;
 
 -- Her visits already held for an hours check that now pass: complete them.
 -- Only jobs where every assignee has clocked out and the doubled time clears
