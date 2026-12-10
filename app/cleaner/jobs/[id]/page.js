@@ -34,6 +34,10 @@ import { enqueue, isCheckinPending, isTransientError, makeId, pendingCheckinFor,
 import {
   PHOTO_QUEUED_EVENT, PHOTOS_SENT_EVENT, announce, makePhotoPath, pendingPhotos, queuePhoto, withTimeout,
 } from '../../../../lib/photoQueue';
+
+// How long a clock-in or clock-out waits for the server before saving on
+// the phone instead. Weak signal hangs rather than failing.
+const CLOCK_TIMEOUT_MS = 8000;
 import { loadJobSnapshot, saveJobSnapshot, warmPageShell } from '../../../../lib/jobSnapshot';
 import { missingAreas } from '../../../../lib/photoCheck';
 import { isTraining, jobHeadline, jobSubtitle, trainerLine, TRAINING_JOB_COLUMNS } from '../../../../lib/training';
@@ -110,6 +114,23 @@ export default function JobDetailPage() {
   // and propose it as the pin (0089).
   const [farAway, setFarAway] = useState(null);
   const [checkingIn, setCheckingIn] = useState(false);
+  const [checkInStep, setCheckInStep] = useState('Checking...');
+  // "Weak signal? Check in now": after a few seconds of waiting the cleaner
+  // can stop waiting. Every await in the check-in races this, and tapping it
+  // ends them all at once - no location, no server - so the check-in is
+  // saved on the phone the same way as with no signal.
+  const [showSkip, setShowSkip] = useState(false);
+  const skipRef = useRef({ skipped: false, waiters: [] });
+  const skippable = (promise, onSkip) => {
+    if (skipRef.current.skipped) return Promise.resolve(onSkip);
+    return Promise.race([promise, new Promise((r) => skipRef.current.waiters.push(() => r(onSkip)))]);
+  };
+  const skipWaiting = () => {
+    skipRef.current.skipped = true;
+    skipRef.current.waiters.forEach((w) => w());
+    skipRef.current.waiters = [];
+    setShowSkip(false);
+  };
   const [checkingOut, setCheckingOut] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [checklistItems, setChecklistItems] = useState([]);
@@ -222,6 +243,10 @@ export default function JobDetailPage() {
           markSeenInside(checkin.id, now.toISOString());
         }
 
+        // Only a confident 'outside' reading can end the shift. Before, one
+        // bad reading started the timer and any vague reading three minutes
+        // later finished it, so weak signal indoors clocked people out.
+        if (where !== 'outside') return;
         if (!shouldAutoCheckOut(state, checkin.checked_in_at, now)) return;
         finished = true;
         navigator.geolocation.clearWatch(watchId);
@@ -496,18 +521,34 @@ export default function JobDetailPage() {
     }
 
     setCheckingIn(true);
+    skipRef.current = { skipped: false, waiters: [] };
+    setShowSkip(false);
+    const skipTimer = setTimeout(() => setShowSkip(true), 4000);
+    try {
+      await runCheckIn();
+    } finally {
+      clearTimeout(skipTimer);
+      setShowSkip(false);
+    }
+  };
 
+  const runCheckIn = async () => {
     // Still clocked into a shift that is not over yet. Ben's wrong tap was
     // made while he was on Saturday's shift, and this is the question that
     // catches a wrong tap on the right day, which the day check cannot. A
     // shift whose time has already run out does not block - that is somebody who
     // forgot to clock out, and reconcile_job_statuses() closes it for them.
-    const { data: openShifts } = await supabase
+    //
+    // On one bar of signal this could hang for a minute with the button
+    // spinning, and staff gave up before the offline save ever ran. If the
+    // server doesn't answer in time the check is skipped, not the check-in.
+    setCheckInStep('Checking...');
+    const { data: openShifts } = await skippable(withTimeout(supabase
       .from('checkins')
       .select('job_id, checked_in_at, jobs(scheduled_at, duration_minutes, properties(address, clients(name)))')
       .eq('cleaner_id', userId)
       .neq('job_id', id)
-      .is('checked_out_at', null);
+      .is('checked_out_at', null), CLOCK_TIMEOUT_MS), { data: null });
     const current = (openShifts || []).find((c) => c.jobs && expectedShiftEnd(c.jobs, c, new Date()) > new Date());
     if (current) {
       const where = current.jobs.properties?.clients?.name || current.jobs.properties?.address || 'another shift';
@@ -516,7 +557,8 @@ export default function JobDetailPage() {
       return;
     }
 
-    const fix = await getLocation();
+    setCheckInStep('Finding your location...');
+    const fix = await skippable(getLocation(), { lat: null, lng: null, accuracy: null });
     const { lat, lng } = fix;
 
     // Only enforce the geofence when both the property and this check-in
@@ -550,6 +592,7 @@ export default function JobDetailPage() {
     if (!farAway) return;
     setCheckInError('');
     setCheckingIn(true);
+    skipRef.current = { skipped: false, waiters: [] };
     await recordCheckIn(farAway, { outsideGeofence: true, distance: farAway.distance });
     setFarAway(null);
   };
@@ -562,7 +605,13 @@ export default function JobDetailPage() {
     const checkinId = makeId();
     const at = new Date().toISOString();
 
-    const { data, error } = await supabase
+    // A slow connection counts as no connection: after CLOCK_TIMEOUT_MS (or
+    // the cleaner tapping "Weak signal?") the error has no code,
+    // isTransientError says yes, and the check-in is saved on the phone. If
+    // the slow insert lands anyway, the replay uses the same id and collides
+    // harmlessly.
+    setCheckInStep('Saving...');
+    const { data, error } = await skippable(withTimeout(supabase
       .from('checkins')
       .insert({
         id: checkinId, job_id: id, cleaner_id: userId, checked_in_at: at, lat, lng,
@@ -570,7 +619,7 @@ export default function JobDetailPage() {
         distance_m: distance == null ? null : Math.round(distance),
       })
       .select()
-      .single();
+      .single(), CLOCK_TIMEOUT_MS), { data: null, error: new Error('skipped by cleaner') });
 
     setCheckingIn(false);
 
@@ -759,12 +808,12 @@ export default function JobDetailPage() {
       return;
     }
 
-    const { data: closed, error } = await supabase
+    const { data: closed, error } = await withTimeout(supabase
       .from('checkins')
       .update({ checked_out_at: at })
       .eq('id', checkin.id)
       .select('id')
-      .maybeSingle();
+      .maybeSingle(), CLOCK_TIMEOUT_MS);
 
     setCheckingOut(false);
 
@@ -1734,8 +1783,13 @@ export default function JobDetailPage() {
                 </button>
               </div>
             )}
+            {checkingIn && showSkip && (
+              <button type="button" className="visit-btn-secondary" onClick={skipWaiting} style={{ width: '100%', marginBottom: 8 }}>
+                Weak signal? Check in now — it will send itself later
+              </button>
+            )}
             <button type="button" className="visit-btn-primary" onClick={handleCheckIn} disabled={checkingIn || tooEarly}>
-              {checkingIn ? 'Checking location...' : tooEarly ? 'Not open yet' : farAway ? 'Try again' : 'Check in'}
+              {checkingIn ? checkInStep : tooEarly ? 'Not open yet' : farAway ? 'Try again' : 'Check in'}
             </button>
             <p className="visit-action-help">
               {tooEarly

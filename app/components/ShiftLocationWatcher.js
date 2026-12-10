@@ -95,6 +95,9 @@ export default function ShiftLocationWatcher() {
               markSeenInside(checkin.id, now.toISOString());
             }
 
+            // Only a confident 'outside' reading may end the shift - a vague
+            // one three minutes after a bad one used to (weak signal indoors).
+            if (where !== 'outside') continue;
             if (!shouldAutoCheckOut(state, checkin.checked_in_at, now)) continue;
             closeOut(checkin, state.lastInsideAt, now);
           }
